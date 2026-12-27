@@ -6,21 +6,21 @@
 #include <random>
 #include <thread>
 
-// Подключаем хуки из preloader-android (входит в шаблон LeviLauncher)
-#include <pl/Hook.h>
+#include "ll/api/memory/Hook.h"
+#include "ll/api/mod/RegisterHelper.h"
 
 namespace my_mod {
 
 static std::atomic<bool> g_isLmbHeld{false};
 static std::atomic<bool> g_isRunning{true};
 
-// Указатель на оригинальную функцию Mouse::feed(char button, char action, short x, short y, short dx, short dy, bool forceMotion)
 using MouseFeedFn = void (*)(char, char, short, short, short, short, bool);
 static MouseFeedFn orig_MouseFeed = nullptr;
 
-// Перехват системного состояния кнопок мыши Android NDK
-PL_AUTO_STATIC_HOOK(
+// Перехват состояния кнопок мыши Android NDK
+LL_STATIC_HOOK(
     MouseButtonHook,
+    ll::memory::HookPriority::Normal,
     "AMotionEvent_getButtonState",
     int32_t,
     const AInputEvent* motion_event
@@ -28,7 +28,6 @@ PL_AUTO_STATIC_HOOK(
     int32_t state = origin(motion_event);
     int32_t source = AInputEvent_getSource(motion_event);
 
-    // Проверяем, что событие пришло именно от мыши (включая захваченный курсор SOURCE_MOUSE_RELATIVE)
     if ((source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ||
         (source & AINPUT_SOURCE_MOUSE_RELATIVE) == AINPUT_SOURCE_MOUSE_RELATIVE) {
         bool pressed = (state & AMOTION_EVENT_BUTTON_PRIMARY) != 0;
@@ -40,16 +39,13 @@ PL_AUTO_STATIC_HOOK(
 // Поток автокликера (12–14 CPS при удержании ЛКМ)
 void ClickerWorker() {
     std::mt19937 rng(std::random_device{}());
-    // Задержка от 71 до 83 мс соответствует 12–14 CPS
     std::uniform_int_distribution<int> delayDist(71, 83);
 
     while (g_isRunning.load(std::memory_order_relaxed)) {
         if (g_isLmbHeld.load(std::memory_order_relaxed) && orig_MouseFeed != nullptr) {
-            // button = 1 (ЛКМ), action = 1 (Нажатие)
             orig_MouseFeed(1, 1, 0, 0, 0, 0, false);
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
 
-            // button = 1 (ЛКМ), action = 0 (Отпускание)
             orig_MouseFeed(1, 0, 0, 0, 0, 0, false);
 
             int totalDelay = delayDist(rng);
@@ -60,10 +56,12 @@ void ClickerWorker() {
     }
 }
 
-MyMod::MyMod() : mSelf(*ll::mod::NativeMod::current()) {}
+MyMod& MyMod::getInstance() {
+    static MyMod instance;
+    return instance;
+}
 
 bool MyMod::load() {
-    // Поиск символа Mouse::feed в libminecraftpe.so (актуально для ARM64 26.60)
     void* handle = dlopen("libminecraftpe.so", RTLD_NOLOAD);
     if (handle) {
         orig_MouseFeed = reinterpret_cast<MouseFeedFn>(
@@ -74,6 +72,7 @@ bool MyMod::load() {
 }
 
 bool MyMod::enable() {
+    static MouseButtonHook hookRegistrar;
     g_isRunning.store(true);
     std::thread(ClickerWorker).detach();
     return true;
@@ -85,9 +84,6 @@ bool MyMod::disable() {
     return true;
 }
 
-bool MyMod::unload() {
-    g_isRunning.store(false);
-    return true;
-}
-
 } // namespace my_mod
+
+LL_REGISTER_MOD(my_mod::MyMod, my_mod::MyMod::getInstance());
