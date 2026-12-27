@@ -1,71 +1,93 @@
-#include "mod/MyMod.h"
+#include "MyMod.h"
+#include <android/input.h>
+#include <atomic>
+#include <chrono>
+#include <dlfcn.h>
+#include <random>
+#include <thread>
 
-#include <filesystem>
+// Подключаем хуки из preloader-android (входит в шаблон LeviLauncher)
+#include <pl/Hook.h>
 
-#include <pl/Mod.hpp>
+namespace my_mod {
 
-namespace clange_me {
+static std::atomic<bool> g_isLmbHeld{false};
+static std::atomic<bool> g_isRunning{true};
 
-ClangeMeMod &ClangeMeMod::instance() {
-    static ClangeMeMod instance;
-    return instance;
+// Указатель на оригинальную функцию Mouse::feed(char button, char action, short x, short y, short dx, short dy, bool forceMotion)
+using MouseFeedFn = void (*)(char, char, short, short, short, short, bool);
+static MouseFeedFn orig_MouseFeed = nullptr;
+
+// Перехват системного состояния кнопок мыши Android NDK
+PL_AUTO_STATIC_HOOK(
+    MouseButtonHook,
+    "AMotionEvent_getButtonState",
+    int32_t,
+    const AInputEvent* motion_event
+) {
+    int32_t state = origin(motion_event);
+    int32_t source = AInputEvent_getSource(motion_event);
+
+    // Проверяем, что событие пришло именно от мыши (включая захваченный курсор SOURCE_MOUSE_RELATIVE)
+    if ((source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ||
+        (source & AINPUT_SOURCE_MOUSE_RELATIVE) == AINPUT_SOURCE_MOUSE_RELATIVE) {
+        bool pressed = (state & AMOTION_EVENT_BUTTON_PRIMARY) != 0;
+        g_isLmbHeld.store(pressed, std::memory_order_relaxed);
+    }
+    return state;
 }
 
-ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
+// Поток автокликера (12–14 CPS при удержании ЛКМ)
+void ClickerWorker() {
+    std::mt19937 rng(std::random_device{}());
+    // Задержка от 71 до 83 мс соответствует 12–14 CPS
+    std::uniform_int_distribution<int> delayDist(71, 83);
 
-bool ClangeMeMod::load() {
-    auto &self = getSelf();
-    self.getLogger().debug("Loading...");
+    while (g_isRunning.load(std::memory_order_relaxed)) {
+        if (g_isLmbHeld.load(std::memory_order_relaxed) && orig_MouseFeed != nullptr) {
+            // button = 1 (ЛКМ), action = 1 (Нажатие)
+            orig_MouseFeed(1, 1, 0, 0, 0, 0, false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
 
-    std::error_code ec;
-    std::filesystem::create_directories(self.getDataDir(), ec);
-    if (ec) {
-        self.getLogger().error("Failed to create data directory {}: {}", self.getDataDir().string(),
-                               ec.message());
-        return false;
+            // button = 1 (ЛКМ), action = 0 (Отпускание)
+            orig_MouseFeed(1, 0, 0, 0, 0, 0, false);
+
+            int totalDelay = delayDist(rng);
+            std::this_thread::sleep_for(std::chrono::milliseconds(totalDelay - 15));
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
     }
+}
 
-    std::filesystem::create_directories(self.getConfigDir(), ec);
-    if (ec) {
-        self.getLogger().error("Failed to create config directory {}: {}",
-                               self.getConfigDir().string(), ec.message());
-        return false;
+MyMod::MyMod() : mSelf(*ll::mod::NativeMod::current()) {}
+
+bool MyMod::load() {
+    // Поиск символа Mouse::feed в libminecraftpe.so (актуально для ARM64 26.60)
+    void* handle = dlopen("libminecraftpe.so", RTLD_NOLOAD);
+    if (handle) {
+        orig_MouseFeed = reinterpret_cast<MouseFeedFn>(
+            dlsym(handle, "_ZN5Mouse4feedEccssssb")
+        );
     }
-
-    mConfigFile.emplace();
-    if (!mConfigFile->load()) {
-        self.getLogger().warn("Failed to load typed config");
-        return false;
-    }
-    mConfig = mConfigFile->value();
-
-    self.getLogger().info("Loaded {} from {}", self.getName(), self.getModDir().string());
     return true;
 }
 
-bool ClangeMeMod::enable() {
-    auto &self = getSelf();
-    self.getLogger().debug("Enabling...");
-    if (!mConfig.enabled) {
-        self.getLogger().info("clange_me is disabled by config");
-        return true;
-    }
-
-    self.getLogger().info("Config message: {}", mConfig.message);
+bool MyMod::enable() {
+    g_isRunning.store(true);
+    std::thread(ClickerWorker).detach();
     return true;
 }
 
-bool ClangeMeMod::disable() {
-    getSelf().getLogger().debug("Disabling...");
-    // Undo enable-time state here.
+bool MyMod::disable() {
+    g_isRunning.store(false);
+    g_isLmbHeld.store(false);
     return true;
 }
 
-bool ClangeMeMod::unload() {
-    getSelf().getLogger().debug("Unloading...");
-    // Release load-time resources here.
-    mConfigFile.reset();
+bool MyMod::unload() {
+    g_isRunning.store(false);
     return true;
 }
 
-} // namespace clange_me
+} // namespace my_mod
