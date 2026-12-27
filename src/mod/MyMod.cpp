@@ -58,6 +58,8 @@ ChangeMeMod& ChangeMeMod::getInstance() {
     return instance;
 }
 
+ChangeMeMod::ChangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
+
 bool ChangeMeMod::load() {
     void* mcHandle = dlopen("libminecraftpe.so", RTLD_NOLOAD);
     if (mcHandle) {
@@ -91,6 +93,11 @@ bool ChangeMeMod::enable() {
 bool ChangeMeMod::disable() {
     g_isRunning.store(false);
     g_isLmbHeld.store(false);
+    return true;
+}
+
+bool ChangeMeMod::unload() {
+    g_isRunning.store(false);
     return true;
 }
 
