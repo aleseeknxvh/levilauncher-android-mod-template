@@ -3,7 +3,6 @@
 #include <atomic>
 #include <chrono>
 #include <dlfcn.h>
-#include <dobby.h>
 #include <random>
 #include <thread>
 
@@ -17,6 +16,8 @@ static MouseFeedFn orig_MouseFeed = nullptr;
 
 using GetButtonStateFn = int32_t (*)(const AInputEvent*);
 static GetButtonStateFn orig_GetButtonState = nullptr;
+
+using DobbyHookFn = int (*)(void*, void*, void**);
 
 // Перехват системного состояния кнопок мыши Android NDK
 int32_t hooked_GetButtonState(const AInputEvent* motion_event) {
@@ -66,10 +67,12 @@ bool ChangeMeMod::load() {
     }
 
     void* androidHandle = dlopen("libandroid.so", RTLD_NOLOAD);
-    if (androidHandle) {
+    auto dobbyHook = reinterpret_cast<DobbyHookFn>(dlsym(RTLD_DEFAULT, "DobbyHook"));
+
+    if (androidHandle && dobbyHook) {
         void* sym = dlsym(androidHandle, "AMotionEvent_getButtonState");
         if (sym) {
-            DobbyHook(
+            dobbyHook(
                 sym,
                 reinterpret_cast<void*>(hooked_GetButtonState),
                 reinterpret_cast<void**>(&orig_GetButtonState)
