@@ -1,15 +1,13 @@
-#include "MyMod.h"
+#include "mod/MyMod.h"
 #include <android/input.h>
 #include <atomic>
 #include <chrono>
 #include <dlfcn.h>
+#include <dobby.h>
 #include <random>
 #include <thread>
 
-#include "ll/api/memory/Hook.h"
-#include "ll/api/mod/RegisterHelper.h"
-
-namespace my_mod {
+namespace change_me {
 
 static std::atomic<bool> g_isLmbHeld{false};
 static std::atomic<bool> g_isRunning{true};
@@ -17,21 +15,19 @@ static std::atomic<bool> g_isRunning{true};
 using MouseFeedFn = void (*)(char, char, short, short, short, short, bool);
 static MouseFeedFn orig_MouseFeed = nullptr;
 
-// Перехват состояния кнопок мыши Android NDK
-LL_STATIC_HOOK(
-    MouseButtonHook,
-    ll::memory::HookPriority::Normal,
-    "AMotionEvent_getButtonState",
-    int32_t,
-    const AInputEvent* motion_event
-) {
-    int32_t state = origin(motion_event);
-    int32_t source = AInputEvent_getSource(motion_event);
+using GetButtonStateFn = int32_t (*)(const AInputEvent*);
+static GetButtonStateFn orig_GetButtonState = nullptr;
 
-    if ((source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ||
-        (source & AINPUT_SOURCE_MOUSE_RELATIVE) == AINPUT_SOURCE_MOUSE_RELATIVE) {
-        bool pressed = (state & AMOTION_EVENT_BUTTON_PRIMARY) != 0;
-        g_isLmbHeld.store(pressed, std::memory_order_relaxed);
+// Перехват системного состояния кнопок мыши Android NDK
+int32_t hooked_GetButtonState(const AInputEvent* motion_event) {
+    int32_t state = orig_GetButtonState(motion_event);
+    if (motion_event != nullptr) {
+        int32_t source = AInputEvent_getSource(motion_event);
+        if ((source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ||
+            (source & AINPUT_SOURCE_MOUSE_RELATIVE) == AINPUT_SOURCE_MOUSE_RELATIVE) {
+            bool pressed = (state & AMOTION_EVENT_BUTTON_PRIMARY) != 0;
+            g_isLmbHeld.store(pressed, std::memory_order_relaxed);
+        }
     }
     return state;
 }
@@ -56,34 +52,43 @@ void ClickerWorker() {
     }
 }
 
-MyMod& MyMod::getInstance() {
-    static MyMod instance;
+ChangeMeMod& ChangeMeMod::getInstance() {
+    static ChangeMeMod instance;
     return instance;
 }
 
-bool MyMod::load() {
-    void* handle = dlopen("libminecraftpe.so", RTLD_NOLOAD);
-    if (handle) {
+bool ChangeMeMod::load() {
+    void* mcHandle = dlopen("libminecraftpe.so", RTLD_NOLOAD);
+    if (mcHandle) {
         orig_MouseFeed = reinterpret_cast<MouseFeedFn>(
-            dlsym(handle, "_ZN5Mouse4feedEccssssb")
+            dlsym(mcHandle, "_ZN5Mouse4feedEccssssb")
         );
+    }
+
+    void* androidHandle = dlopen("libandroid.so", RTLD_NOLOAD);
+    if (androidHandle) {
+        void* sym = dlsym(androidHandle, "AMotionEvent_getButtonState");
+        if (sym) {
+            DobbyHook(
+                sym,
+                reinterpret_cast<void*>(hooked_GetButtonState),
+                reinterpret_cast<void**>(&orig_GetButtonState)
+            );
+        }
     }
     return true;
 }
 
-bool MyMod::enable() {
-    static MouseButtonHook hookRegistrar;
+bool ChangeMeMod::enable() {
     g_isRunning.store(true);
     std::thread(ClickerWorker).detach();
     return true;
 }
 
-bool MyMod::disable() {
+bool ChangeMeMod::disable() {
     g_isRunning.store(false);
     g_isLmbHeld.store(false);
     return true;
 }
 
-} // namespace my_mod
-
-LL_REGISTER_MOD(my_mod::MyMod, my_mod::MyMod::getInstance());
+} // namespace change_me
