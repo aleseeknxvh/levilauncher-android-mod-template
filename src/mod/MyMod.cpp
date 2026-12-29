@@ -1,70 +1,145 @@
 #include "mod/MyMod.h"
-#include <pl/Input.hpp>
-#include <pl/memory/Signature.hpp>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <dlfcn.h>
 #include <random>
 #include <thread>
 
 namespace clange_me {
 
+// Точные типы из bedrocktools/events/Event.hpp и Api.hpp
+enum class BtEventType : std::uint32_t {
+    Frame = 1,
+    LocalPlayerTick = 2,
+    ClientInstanceUpdate = 3,
+    Attack = 4,
+    MouseInput = 5
+};
+
+enum class BtEventPriority : std::int32_t {
+    Normal = 0
+};
+
+using BtEventCallback = void (*)(BtEventType type, void* payload, void* userData);
+
+struct BtApiV1 {
+    std::uint32_t abiVersion;
+    std::uint32_t structSize;
+    std::uintptr_t (*resolveSignature)(std::uint16_t id);
+    void* (*clientInstance)();
+    std::uint64_t (*subscribe)(
+        BtEventType type,
+        BtEventPriority priority,
+        BtEventCallback callback,
+        void* userData
+    );
+    void (*unsubscribe)(std::uint64_t subscription);
+};
+
+// Точная раскладка памяти MouseInputEvent : Cancellable
+struct BtMouseInputEvent {
+    bool mCancelled;
+    int button;
+    bool down;
+};
+
+using GetApiFn = const BtApiV1* (*)(std::uint32_t);
+using GetLocalPlayerFn = void* (*)(void*);
+using SwingFn = void (*)(void*);
+
+static const BtApiV1* g_btApi = nullptr;
+static std::uint64_t g_mouseSubId = 0;
+static std::uint64_t g_tickSubId = 0;
+
 static std::atomic<bool> g_isLmbHeld{false};
+static std::atomic<bool> g_shouldClickNow{false};
 static std::atomic<bool> g_isRunning{true};
 
-using MouseFeedFn = void (*)(char, char, short, short, short, short, bool);
-static MouseFeedFn orig_MouseFeed = nullptr;
+// Индексы из bedrocktools::memory::SignatureId (из вашего Signatures.hpp):
+// ClientInstanceGetLocalPlayer = 27
+// LocalPlayerSwing = 63
+constexpr std::uint16_t SIG_GET_LOCAL_PLAYER = 27;
+constexpr std::uint16_t SIG_LOCAL_PLAYER_SWING = 63;
 
-void ResolveMouseFeed() {
-    if (orig_MouseFeed != nullptr) {
-        return;
-    }
+// Перехват нажатия/отпускания ЛКМ из BedrockTools
+void OnMouseInput(BtEventType /*type*/, void* payload, void* /*userData*/) {
+    if (payload == nullptr) return;
+    auto* ev = reinterpret_cast<BtMouseInputEvent*>(payload);
 
-    uintptr_t addr = pl::memory::resolveSignature(
-        "_ZN5Mouse4feedEccssssb",
-        "libminecraftpe.so"
-    );
-
-    if (addr == 0) {
-        void* handle = dlopen("libminecraftpe.so", RTLD_NOLOAD);
-        if (handle != nullptr) {
-            addr = reinterpret_cast<uintptr_t>(
-                dlsym(handle, "_ZN5Mouse4feedEccssssb")
-            );
-        }
-    }
-
-    if (addr != 0) {
-        orig_MouseFeed = reinterpret_cast<MouseFeedFn>(addr);
+    // button == 1 — левая кнопка мыши (ЛКМ)
+    if (ev->button == 1) {
+        g_isLmbHeld.store(ev->down, std::memory_order_relaxed);
     }
 }
 
-void ClickerWorker() {
+// Выполнение удара строго в игровом потоке (LocalPlayerTick = 2), чтобы не было крашей!
+void OnPlayerTick(BtEventType /*type*/, void* /*payload*/, void* /*userData*/) {
+    if (!g_shouldClickNow.exchange(false, std::memory_order_relaxed)) {
+        return;
+    }
+
+    if (g_btApi == nullptr || g_btApi->clientInstance == nullptr || g_btApi->resolveSignature == nullptr) {
+        return;
+    }
+
+    void* ci = g_btApi->clientInstance();
+    if (ci == nullptr) return;
+
+    auto getLocalPlayerAddr = g_btApi->resolveSignature(SIG_GET_LOCAL_PLAYER);
+    auto swingAddr = g_btApi->resolveSignature(SIG_LOCAL_PLAYER_SWING);
+
+    if (getLocalPlayerAddr != 0 && swingAddr != 0) {
+        auto getLocalPlayer = reinterpret_cast<GetLocalPlayerFn>(getLocalPlayerAddr);
+        void* player = getLocalPlayer(ci);
+        if (player != nullptr) {
+            auto swing = reinterpret_cast<SwingFn>(swingAddr);
+            swing(player);
+        }
+    }
+}
+
+// Таймер автокликера (12–14 CPS) + подключение к libBedrockTools.so
+void ClickerTimerWorker() {
     std::mt19937 rng(std::random_device{}());
-    std::uniform_int_distribution<int> delayDist(71, 83);
+    std::uniform_int_distribution<int> delayDist(71, 83); // 71–83 мс = 12–14 CPS
 
     while (g_isRunning.load(std::memory_order_relaxed)) {
-        if (g_isLmbHeld.load(std::memory_order_relaxed)) {
-            if (orig_MouseFeed == nullptr) {
-                ResolveMouseFeed();
-            }
-
-            if (orig_MouseFeed != nullptr) {
-                int totalDelay = delayDist(rng);
-                std::this_thread::sleep_for(std::chrono::milliseconds(totalDelay - 15));
-
-                if (!g_isLmbHeld.load(std::memory_order_relaxed)) {
-                    continue;
+        // Ждем загрузки libBedrockTools.so и подписываемся на события
+        if (g_btApi == nullptr) {
+            void* handle = dlopen("libBedrockTools.so", RTLD_NOW | RTLD_NOLOAD);
+            if (handle != nullptr) {
+                auto getter = reinterpret_cast<GetApiFn>(dlsym(handle, "BedrockTools_GetApi"));
+                if (getter != nullptr) {
+                    const BtApiV1* api = getter(1);
+                    if (api != nullptr && api->abiVersion == 1 && api->subscribe != nullptr) {
+                        g_btApi = api;
+                        g_mouseSubId = g_btApi->subscribe(
+                            BtEventType::MouseInput,
+                            BtEventPriority::Normal,
+                            OnMouseInput,
+                            nullptr
+                        );
+                        g_tickSubId = g_btApi->subscribe(
+                            BtEventType::LocalPlayerTick,
+                            BtEventPriority::Normal,
+                            OnPlayerTick,
+                            nullptr
+                        );
+                    }
                 }
-
-                // Кратковременно отпускаем и снова нажимаем ЛКМ, чтобы игра делала удары, а не ломала блок
-                orig_MouseFeed(1, 0, 0, 0, 0, 0, false);
-                std::this_thread::sleep_for(std::chrono::milliseconds(15));
-                orig_MouseFeed(1, 1, 0, 0, 0, 0, false);
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                dlclose(handle);
             }
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            continue;
+        }
+
+        if (g_isLmbHeld.load(std::memory_order_relaxed)) {
+            g_shouldClickNow.store(true, std::memory_order_relaxed);
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayDist(rng)));
         } else {
+            g_shouldClickNow.store(false, std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
@@ -83,22 +158,25 @@ bool ClangeMeMod::load() {
 
 bool ClangeMeMod::enable() {
     g_isRunning.store(true);
-
-    // Официальный перехват кнопок мыши LeviLauncher
-    pl::input::registerMouseCallback([](const pl::input::MouseEvent& event) {
-        if (event.button == 1) {
-            g_isLmbHeld.store(event.isDown, std::memory_order_relaxed);
-        }
-        return false;
-    });
-
-    std::thread(ClickerWorker).detach();
+    std::thread(ClickerTimerWorker).detach();
     return true;
 }
 
 bool ClangeMeMod::disable() {
     g_isRunning.store(false);
     g_isLmbHeld.store(false);
+    g_shouldClickNow.store(false);
+
+    if (g_btApi != nullptr && g_btApi->unsubscribe != nullptr) {
+        if (g_mouseSubId != 0) {
+            g_btApi->unsubscribe(g_mouseSubId);
+            g_mouseSubId = 0;
+        }
+        if (g_tickSubId != 0) {
+            g_btApi->unsubscribe(g_tickSubId);
+            g_tickSubId = 0;
+        }
+    }
     return true;
 }
 
