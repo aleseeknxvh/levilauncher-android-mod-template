@@ -19,7 +19,6 @@ static GetButtonStateFn orig_GetButtonState = nullptr;
 
 using DobbyHookFn = int (*)(void*, void*, void**);
 
-// Перехват системного состояния кнопок мыши Android NDK
 int32_t hooked_GetButtonState(const AInputEvent* motion_event) {
     int32_t state = orig_GetButtonState(motion_event);
     if (motion_event != nullptr) {
@@ -33,7 +32,6 @@ int32_t hooked_GetButtonState(const AInputEvent* motion_event) {
     return state;
 }
 
-// Поток автокликера (12–14 CPS при удержании ЛКМ)
 void ClickerWorker() {
     std::mt19937 rng(std::random_device{}());
     std::uniform_int_distribution<int> delayDist(71, 83);
