@@ -7,11 +7,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-set(MOD_ID "vnxh" CACHE STRING "LeviLauncher mod package directory name")
+set(MOD_ID "change_me" CACHE STRING "LeviLauncher mod package directory name")
 set(MOD_NAME "vnxh" CACHE STRING "LeviLauncher mod display name")
 set(MOD_AUTHOR "user" CACHE STRING "LeviLauncher mod author")
 set(MOD_VERSION "1.0.0" CACHE STRING "LeviLauncher mod version")
-set(MOD_LIBRARY_NAME "vnxh" CACHE STRING "Native library name without lib prefix or .so suffix")
+set(MOD_LIBRARY_NAME "change_me" CACHE STRING "Native library name without lib prefix or .so suffix")
 set(MOD_MINECRAFT_VERSIONS "[\"1.26.60*\"]" CACHE STRING "Raw JSON array for manifest minecraft_versions")
 set(MOD_ICON "" CACHE STRING "Optional package-relative icon path, such as icon.png")
 
