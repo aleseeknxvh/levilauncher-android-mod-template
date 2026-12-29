@@ -17,12 +17,15 @@ static MouseFeedFn orig_MouseFeed = nullptr;
 using GetButtonStateFn = int32_t (*)(const AInputEvent*);
 static GetButtonStateFn orig_GetButtonState = nullptr;
 
+using GetSourceFn = int32_t (*)(const AInputEvent*);
+static GetSourceFn fn_GetSource = nullptr;
+
 using DobbyHookFn = int (*)(void*, void*, void**);
 
 int32_t hooked_GetButtonState(const AInputEvent* motion_event) {
     int32_t state = orig_GetButtonState(motion_event);
-    if (motion_event != nullptr) {
-        int32_t source = AInputEvent_getSource(motion_event);
+    if (motion_event != nullptr && fn_GetSource != nullptr) {
+        int32_t source = fn_GetSource(motion_event);
         if ((source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE ||
             (source & AINPUT_SOURCE_MOUSE_RELATIVE) == AINPUT_SOURCE_MOUSE_RELATIVE) {
             bool pressed = (state & AMOTION_EVENT_BUTTON_PRIMARY) != 0;
@@ -51,6 +54,11 @@ void ClickerWorker() {
     }
 }
 
+ClangeMeMod& ClangeMeMod::instance() {
+    static ClangeMeMod inst;
+    return inst;
+}
+
 ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool ClangeMeMod::load() {
@@ -64,14 +72,19 @@ bool ClangeMeMod::load() {
     void* androidHandle = dlopen("libandroid.so", RTLD_NOLOAD);
     auto dobbyHook = reinterpret_cast<DobbyHookFn>(dlsym(RTLD_DEFAULT, "DobbyHook"));
 
-    if (androidHandle && dobbyHook) {
-        void* sym = dlsym(androidHandle, "AMotionEvent_getButtonState");
-        if (sym) {
-            dobbyHook(
-                sym,
-                reinterpret_cast<void*>(hooked_GetButtonState),
-                reinterpret_cast<void**>(&orig_GetButtonState)
-            );
+    if (androidHandle) {
+        fn_GetSource = reinterpret_cast<GetSourceFn>(
+            dlsym(androidHandle, "AInputEvent_getSource")
+        );
+        if (dobbyHook) {
+            void* sym = dlsym(androidHandle, "AMotionEvent_getButtonState");
+            if (sym) {
+                dobbyHook(
+                    sym,
+                    reinterpret_cast<void*>(hooked_GetButtonState),
+                    reinterpret_cast<void**>(&orig_GetButtonState)
+                );
+            }
         }
     }
     return true;
