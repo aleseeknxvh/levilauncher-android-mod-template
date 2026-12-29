@@ -9,7 +9,6 @@
 
 namespace clange_me {
 
-// Точные типы из bedrocktools/events/Event.hpp и Api.hpp
 enum class BtEventType : std::uint32_t {
     Frame = 1,
     LocalPlayerTick = 2,
@@ -38,7 +37,7 @@ struct BtApiV1 {
     void (*unsubscribe)(std::uint64_t subscription);
 };
 
-// Точная раскладка памяти MouseInputEvent : Cancellable
+// Cancellable (1 байт + 3 байта выравнивания) + int button + bool down
 struct BtMouseInputEvent {
     bool mCancelled;
     int button;
@@ -57,24 +56,22 @@ static std::atomic<bool> g_isLmbHeld{false};
 static std::atomic<bool> g_shouldClickNow{false};
 static std::atomic<bool> g_isRunning{true};
 
-// Индексы из bedrocktools::memory::SignatureId (из вашего Signatures.hpp):
+// Индексы из вашего Signatures.hpp:
 // ClientInstanceGetLocalPlayer = 27
 // LocalPlayerSwing = 63
 constexpr std::uint16_t SIG_GET_LOCAL_PLAYER = 27;
 constexpr std::uint16_t SIG_LOCAL_PLAYER_SWING = 63;
 
-// Перехват нажатия/отпускания ЛКМ из BedrockTools
 void OnMouseInput(BtEventType /*type*/, void* payload, void* /*userData*/) {
     if (payload == nullptr) return;
     auto* ev = reinterpret_cast<BtMouseInputEvent*>(payload);
 
-    // button == 1 — левая кнопка мыши (ЛКМ)
-    if (ev->button == 1) {
+    // В BedrockTools ЛКМ имеет код 0 (по стандарту ImGui/Android Mouse), проверяем 0
+    if (ev->button == 0) {
         g_isLmbHeld.store(ev->down, std::memory_order_relaxed);
     }
 }
 
-// Выполнение удара строго в игровом потоке (LocalPlayerTick = 2), чтобы не было крашей!
 void OnPlayerTick(BtEventType /*type*/, void* /*payload*/, void* /*userData*/) {
     if (!g_shouldClickNow.exchange(false, std::memory_order_relaxed)) {
         return;
@@ -100,37 +97,47 @@ void OnPlayerTick(BtEventType /*type*/, void* /*payload*/, void* /*userData*/) {
     }
 }
 
-// Таймер автокликера (12–14 CPS) + подключение к libBedrockTools.so
 void ClickerTimerWorker() {
     std::mt19937 rng(std::random_device{}());
-    std::uniform_int_distribution<int> delayDist(71, 83); // 71–83 мс = 12–14 CPS
+    std::uniform_int_distribution<int> delayDist(71, 83); // 12–14 CPS
 
     while (g_isRunning.load(std::memory_order_relaxed)) {
-        // Ждем загрузки libBedrockTools.so и подписываемся на события
         if (g_btApi == nullptr) {
-            void* handle = dlopen("libBedrockTools.so", RTLD_NOW | RTLD_NOLOAD);
-            if (handle != nullptr) {
-                auto getter = reinterpret_cast<GetApiFn>(dlsym(handle, "BedrockTools_GetApi"));
-                if (getter != nullptr) {
-                    const BtApiV1* api = getter(1);
-                    if (api != nullptr && api->abiVersion == 1 && api->subscribe != nullptr) {
-                        g_btApi = api;
-                        g_mouseSubId = g_btApi->subscribe(
-                            BtEventType::MouseInput,
-                            BtEventPriority::Normal,
-                            OnMouseInput,
-                            nullptr
-                        );
-                        g_tickSubId = g_btApi->subscribe(
-                            BtEventType::LocalPlayerTick,
-                            BtEventPriority::Normal,
-                            OnPlayerTick,
-                            nullptr
-                        );
-                    }
+            // Ищем BedrockTools_GetApi сначала во всех загруженных библиотеках (RTLD_DEFAULT),
+            // а если не найдено — через dlopen("libBedrockTools.so")
+            auto getter = reinterpret_cast<GetApiFn>(dlsym(RTLD_DEFAULT, "BedrockTools_GetApi"));
+            void* handle = nullptr;
+
+            if (getter == nullptr) {
+                handle = dlopen("libBedrockTools.so", RTLD_NOW | RTLD_NOLOAD);
+                if (handle != nullptr) {
+                    getter = reinterpret_cast<GetApiFn>(dlsym(handle, "BedrockTools_GetApi"));
                 }
+            }
+
+            if (getter != nullptr) {
+                const BtApiV1* api = getter(1);
+                if (api != nullptr && api->abiVersion == 1 && api->subscribe != nullptr) {
+                    g_btApi = api;
+                    g_mouseSubId = g_btApi->subscribe(
+                        BtEventType::MouseInput,
+                        BtEventPriority::Normal,
+                        OnMouseInput,
+                        nullptr
+                    );
+                    g_tickSubId = g_btApi->subscribe(
+                        BtEventType::LocalPlayerTick,
+                        BtEventPriority::Normal,
+                        OnPlayerTick,
+                        nullptr
+                    );
+                }
+            }
+
+            if (handle != nullptr) {
                 dlclose(handle);
             }
+
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             continue;
         }
@@ -139,7 +146,6 @@ void ClickerTimerWorker() {
             g_shouldClickNow.store(true, std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(delayDist(rng)));
         } else {
-            g_shouldClickNow.store(false, std::memory_order_relaxed);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
