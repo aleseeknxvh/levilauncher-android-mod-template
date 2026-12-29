@@ -6,7 +6,7 @@
 #include <random>
 #include <thread>
 
-namespace change_me {
+namespace clange_me {
 
 static std::atomic<bool> g_isLmbHeld{false};
 static std::atomic<bool> g_isRunning{true};
@@ -51,14 +51,14 @@ void ClickerWorker() {
     }
 }
 
-ChangeMeMod& ChangeMeMod::getInstance() {
-    static ChangeMeMod instance;
+ClangeMeMod& ClangeMeMod::getInstance() {
+    static ClangeMeMod instance;
     return instance;
 }
 
-ChangeMeMod::ChangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
+ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
 
-bool ChangeMeMod::load() {
+bool ClangeMeMod::load() {
     void* mcHandle = dlopen("libminecraftpe.so", RTLD_NOLOAD);
     if (mcHandle) {
         orig_MouseFeed = reinterpret_cast<MouseFeedFn>(
@@ -82,21 +82,21 @@ bool ChangeMeMod::load() {
     return true;
 }
 
-bool ChangeMeMod::enable() {
+bool ClangeMeMod::enable() {
     g_isRunning.store(true);
     std::thread(ClickerWorker).detach();
     return true;
 }
 
-bool ChangeMeMod::disable() {
+bool ClangeMeMod::disable() {
     g_isRunning.store(false);
     g_isLmbHeld.store(false);
     return true;
 }
 
-bool ChangeMeMod::unload() {
+bool ClangeMeMod::unload() {
     g_isRunning.store(false);
     return true;
 }
 
-} // namespace change_me
+} // namespace clange_me
