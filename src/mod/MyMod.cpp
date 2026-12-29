@@ -51,11 +51,6 @@ void ClickerWorker() {
     }
 }
 
-ClangeMeMod& ClangeMeMod::getInstance() {
-    static ClangeMeMod instance;
-    return instance;
-}
-
 ClangeMeMod::ClangeMeMod() : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool ClangeMeMod::load() {
